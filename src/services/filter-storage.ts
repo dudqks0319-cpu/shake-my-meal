@@ -20,11 +20,12 @@ export function toggleArrayValue<T extends string>(values: T[], value: T) {
   return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
 }
 
-export async function loadFilterSettings() {
+export async function loadFilterSettings(requireRead = false) {
   try {
     const raw = await AsyncStorage.getItem(FILTER_STORAGE_KEY);
     return raw ? { ...DEFAULT_FILTER_SETTINGS, ...(JSON.parse(raw) as Partial<FilterSettings>) } : DEFAULT_FILTER_SETTINGS;
-  } catch {
+  } catch (error) {
+    if (requireRead) throw error;
     return DEFAULT_FILTER_SETTINGS;
   }
 }

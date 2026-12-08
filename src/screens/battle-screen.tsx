@@ -10,7 +10,10 @@ import { resolveBattleWinner } from '@/src/domain/battle';
 import { recommendMenu } from '@/src/domain/menu-recommender';
 import { getBattleStageState } from '@/src/domain/ui-copy';
 import { useShakeSession } from '@/src/hooks/use-shake-session';
-import { DEFAULT_SETTINGS } from '@/src/services/settings-storage';
+import { loadFilterSettings } from '@/src/services/filter-storage';
+import { NoticeCard } from '@/src/components/notice-card';
+import type { MenuItem } from '@/src/domain/menu-types';
+import { loadSettings } from '@/src/services/settings-storage';
 import { theme } from '@/src/styles/theme';
 
 export function BattleScreen() {
@@ -25,16 +28,27 @@ export function BattleScreen() {
     () => resolveBattleWinner(playerOne ?? 0, playerTwo ?? 0),
     [playerOne, playerTwo]
   );
-  const menu = useMemo(
-    () =>
-      recommendMenu({
+  const [menu, setMenu] = useState<MenuItem | null>(null);
+  const [recommendationNotice, setRecommendationNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (stage !== 'complete') return;
+    let cancelled = false;
+    void Promise.all([loadSettings(true), loadFilterSettings(true)]).then(([settings, filters]) => {
+      if (cancelled) return;
+      const next = recommendMenu({
         intensityPercent: result.winningIntensity,
         menus: menuDataset,
-        settings: DEFAULT_SETTINGS,
+        settings,
         currentTimeTag: 'lunch',
-      }),
-    [result.winningIntensity]
-  );
+        filters,
+      });
+      setMenu(next);
+      if (!next) setRecommendationNotice('조건에 맞는 메뉴가 없어요. 필터를 조정해 주세요.');
+    }).catch(() => {
+      if (!cancelled) setRecommendationNotice('필터를 읽지 못했어요. 다시 시도해 주세요.');
+    });
+    return () => { cancelled = true; };
+  }, [stage, result.winningIntensity]);
   const stageState = getBattleStageState(stage);
 
   useEffect(() => {
@@ -80,6 +94,8 @@ export function BattleScreen() {
   };
 
   const resetBattle = () => {
+    setMenu(null);
+    setRecommendationNotice(null);
     setStage('intro');
     setPlayerOne(null);
     setPlayerTwo(null);
@@ -144,7 +160,8 @@ export function BattleScreen() {
       {stage === 'complete' ? (
         <>
           <ScoreComparison playerOne={playerOne ?? 0} playerTwo={playerTwo ?? 0} />
-          <ResultCard
+          {recommendationNotice ? <NoticeCard title="메뉴 추천 안내" body={recommendationNotice} /> : null}
+          {menu ? <ResultCard
             menu={menu}
             intensityPercent={result.winningIntensity}
             winnerLabel={
@@ -154,7 +171,7 @@ export function BattleScreen() {
                   ? '1P 승리'
                   : '2P 승리'
             }
-          />
+          /> : null}
         </>
       ) : null}
     </ScreenShell>

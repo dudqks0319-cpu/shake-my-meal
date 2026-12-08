@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import { useFocusEffect, router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -19,11 +20,14 @@ import { useHomeData } from '@/src/hooks/use-home-data';
 import { useShakeSession } from '@/src/hooks/use-shake-session';
 import { triggerSelectionHaptic } from '@/src/services/feedback';
 import { loadFilterSettings } from '@/src/services/filter-storage';
-import { readOnboardingState, shouldShowOnboarding } from '@/src/services/settings-storage';
+import { loadSettings, readOnboardingState, shouldShowOnboarding } from '@/src/services/settings-storage';
 import { theme } from '@/src/styles/theme';
 
 export function HomeScreen() {
   const shake = useShakeSession();
+  const { peakIntensity, resetSession } = shake;
+  const isFocused = useIsFocused();
+  const [recommendationNotice, setRecommendationNotice] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [limitMessage, setLimitMessage] = useState<string | null>(null);
   const [selectedIntent, setSelectedIntent] = useState<MealIntent>('full');
@@ -104,48 +108,54 @@ export function HomeScreen() {
   }, [countdown, shake.readyForCountdown, shake.status]);
 
   useEffect(() => {
-    if (countdown === null) {
+    if (!isFocused || countdown === null) {
       return;
     }
 
     if (countdown === 0) {
-      let filters;
+      if (!isFocused) return;
+      let cancelled = false;
 
-      try {
-        filters = awaitableFilters;
-      } catch {
-        filters = undefined;
-      }
-      const menu = recommendMenuByIntent({
-        intent: selectedIntent,
-        menus: menuDataset,
-        settings,
-        currentTimeTag: timeContext,
-        filters,
-      });
+      void (async () => {
+        try {
+          const [latestSettings, filters] = await Promise.all([loadSettings(true), loadFilterSettings(true)]);
+          if (cancelled) return;
+          const menu = recommendMenuByIntent({
+            intent: selectedIntent,
+            menus: menuDataset,
+            settings: latestSettings,
+            currentTimeTag: latestSettings.autoTimeDetection ? getCurrentTimeTag() : 'lunch',
+            filters,
+          });
 
-      void recordHistory({
-        id: `${Date.now()}`,
-        menuId: menu.id,
-        menuName: menu.name,
-        emoji: menu.emoji,
-        intensityPercent: shake.peakIntensity,
-        createdAt: new Date().toISOString(),
-        mode: 'single',
-      });
+          if (!menu) {
+            setRecommendationNotice('조건에 맞는 메뉴가 없어요. 필터를 조정한 다음 다시 시도해 주세요.');
+            return;
+          }
 
-      router.push({
-        pathname: '/result',
-        params: {
-          menuId: menu.id,
-          intensity: `${shake.peakIntensity}`,
-          mode: 'single',
-          intent: selectedIntent,
-        },
-      });
-      setCountdown(null);
-      shake.resetSession();
-      return;
+          setRecommendationNotice(null);
+          void recordHistory({
+            id: `${Date.now()}`,
+            menuId: menu.id,
+            menuName: menu.name,
+            emoji: menu.emoji,
+            intensityPercent: peakIntensity,
+            createdAt: new Date().toISOString(),
+            mode: 'single',
+          });
+          router.push({ pathname: '/result', params: {
+            menuId: menu.id, intensity: `${peakIntensity}`, mode: 'single', intent: selectedIntent,
+          } });
+        } catch {
+          if (!cancelled) setRecommendationNotice('필터를 읽지 못했어요. 다시 시도해 주세요.');
+        } finally {
+          if (!cancelled) {
+            setCountdown(null);
+            resetSession();
+          }
+        }
+      })();
+      return () => { cancelled = true; };
     }
 
     const timer = setTimeout(() => {
@@ -154,7 +164,7 @@ export function HomeScreen() {
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [countdown, recordHistory, selectedIntent, settings, shake, timeContext]);
+  }, [countdown, isFocused, peakIntensity, recordHistory, resetSession, selectedIntent, settings.hapticsEnabled]);
 
   const handleRestart = useCallback(() => {
     setCountdown(null);
@@ -165,6 +175,7 @@ export function HomeScreen() {
 
   return (
     <ScreenShell>
+      {recommendationNotice ? <NoticeCard title="메뉴 추천 안내" body={recommendationNotice} /> : null}
       {errorMessage ? <NoticeCard title="불러오기 안내" body={errorMessage} tone="error" /> : null}
 
       <View style={styles.header}>
@@ -245,11 +256,6 @@ export function HomeScreen() {
     </ScreenShell>
   );
 }
-
-let awaitableFilters: Awaited<ReturnType<typeof loadFilterSettings>> | undefined;
-loadFilterSettings().then((filters) => {
-  awaitableFilters = filters;
-});
 
 function QuickLink({
   emoji,

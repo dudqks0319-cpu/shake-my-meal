@@ -32,12 +32,13 @@ export function shouldShowOnboarding(value: string | null) {
   return value !== 'done';
 }
 
-export async function loadSettings() {
+export async function loadSettings(requireRead = false) {
   let raw: string | null = null;
 
   try {
     raw = await AsyncStorage.getItem(SETTINGS_STORAGE_KEY);
-  } catch {
+  } catch (error) {
+    if (requireRead) throw error;
     return DEFAULT_SETTINGS;
   }
 
@@ -50,7 +51,8 @@ export async function loadSettings() {
       ...DEFAULT_SETTINGS,
       ...JSON.parse(raw),
     } as UserSettings;
-  } catch {
+  } catch (error) {
+    if (requireRead) throw error;
     return DEFAULT_SETTINGS;
   }
 }

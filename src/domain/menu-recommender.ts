@@ -29,6 +29,7 @@ export function getCurrentTimeTag(date = new Date()): TimeTag {
 
 type RecommendMenuInput = {
   intensityPercent: number;
+  filters?: FilterSettings;
   menus: MenuItem[];
   settings: UserSettings;
   currentTimeTag: TimeTag;
@@ -49,65 +50,35 @@ function chooseRandomMenu(menus: MenuItem[], random = Math.random) {
   return menus[index];
 }
 
-function filterMenus({
-  menus,
-  settings,
-  currentTimeTag,
-  filters,
-}: {
-  menus: MenuItem[];
-  settings: UserSettings;
-  currentTimeTag: TimeTag;
-  filters?: FilterSettings;
-}) {
-  const byCategory = menus.filter((menu) => settings.enabledCategories.includes(menu.category));
-  const byExclusion = byCategory.filter((menu) => !settings.excludedMenuIds.includes(menu.id));
-  const byPrice = filters
-    ? byExclusion.filter((menu) => filters.priceTiers.includes(menu.priceTier))
-    : byExclusion;
-  const byIngredient = filters
-    ? byPrice.filter((menu) => !getDerivedIngredientTags(menu).some((tag) => filters.excludedIngredients.includes(tag)))
-    : byPrice;
-  const byTaste = filters && filters.preferredTastes.length > 0
-    ? byIngredient.filter((menu) => getDerivedTasteTags(menu).some((tag) => filters.preferredTastes.includes(tag)))
-    : byIngredient;
-  const byPartySize = byTaste.filter((menu) => menu.servingTags.includes(settings.partySize));
-  const byTime = byPartySize.filter((menu) => menu.timeTags.includes(currentTimeTag));
+function allowedMenus(menus: MenuItem[], settings: UserSettings, filters?: FilterSettings) {
+  return menus.filter((menu) =>
+    settings.enabledCategories.includes(menu.category) &&
+    !settings.excludedMenuIds.includes(menu.id) &&
+    (!filters || (
+      filters.priceTiers.includes(menu.priceTier) &&
+      !getDerivedIngredientTags(menu).some((tag) => filters.excludedIngredients.includes(tag))
+    ))
+  );
+}
 
-  return {
-    byCategory,
-    byExclusion,
-    byPrice,
-    byIngredient,
-    byTaste,
-    byPartySize,
-    byTime,
-  };
+function preferredPool(menus: MenuItem[], settings: UserSettings, time: TimeTag, filters?: FilterSettings) {
+  const taste = filters?.preferredTastes.length
+    ? menus.filter((menu) => getDerivedTasteTags(menu).some((tag) => filters.preferredTastes.includes(tag)))
+    : menus;
+  const serving = (pool: MenuItem[]) => pool.filter((menu) => menu.servingTags.includes(settings.partySize));
+  const timely = (pool: MenuItem[]) => pool.filter((menu) => menu.timeTags.includes(time));
+  return [timely(serving(taste)), serving(taste), taste, timely(serving(menus)), serving(menus), menus]
+    .find((pool) => pool.length > 0);
 }
 
 export function recommendMenu({
-  intensityPercent,
-  menus,
-  settings,
-  currentTimeTag,
-  random = Math.random,
-}: RecommendMenuInput) {
+  intensityPercent, menus, settings, currentTimeTag, filters, random = Math.random,
+}: RecommendMenuInput): MenuItem | null {
+  const allowed = allowedMenus(menus, settings, filters);
   const band = getIntensityBand(intensityPercent);
-  const byBand = menus.filter((menu) => menu.intensityBand === band);
-  const { byCategory, byExclusion, byPartySize, byTime } = filterMenus({
-    menus: byBand,
-    settings,
-    currentTimeTag,
-  });
-
-  const fallbackPools = [byTime, byPartySize, byExclusion, byCategory, byBand, menus];
-  const finalPool = fallbackPools.find((pool) => pool.length > 0);
-
-  if (!finalPool || finalPool.length === 0) {
-    throw new Error('No menus available');
-  }
-
-  return chooseRandomMenu(finalPool, random);
+  const pool = preferredPool(allowed.filter((menu) => menu.intensityBand === band), settings, currentTimeTag, filters)
+    ?? preferredPool(allowed, settings, currentTimeTag, filters);
+  return pool ? chooseRandomMenu(pool, random) : null;
 }
 
 const intentBandPriority: Record<MealIntent, IntensityBand[]> = {
@@ -117,44 +88,14 @@ const intentBandPriority: Record<MealIntent, IntensityBand[]> = {
 };
 
 export function recommendMenuByIntent({
-  intent,
-  menus,
-  settings,
-  currentTimeTag,
-  filters,
-  random = Math.random,
-}: RecommendMenuByIntentInput) {
-  const prioritizedBands = intentBandPriority[intent];
-
-  for (const band of prioritizedBands) {
-    const byBand = menus.filter((menu) => menu.intensityBand === band);
-    const { byCategory, byExclusion, byPartySize, byTime } = filterMenus({
-      menus: byBand,
-      settings,
-      currentTimeTag,
-      filters,
-    });
-    const finalPool = [byTime, byPartySize, byExclusion, byCategory, byBand].find((pool) => pool.length > 0);
-
-    if (finalPool && finalPool.length > 0) {
-      return chooseRandomMenu(finalPool, random);
-    }
+  intent, menus, settings, currentTimeTag, filters, random = Math.random,
+}: RecommendMenuByIntentInput): MenuItem | null {
+  const allowed = allowedMenus(menus, settings, filters);
+  for (const band of intentBandPriority[intent]) {
+    const pool = preferredPool(allowed.filter((menu) => menu.intensityBand === band), settings, currentTimeTag, filters);
+    if (pool) return chooseRandomMenu(pool, random);
   }
-
-  const fallbackPool = filterMenus({
-    menus,
-    settings,
-    currentTimeTag,
-    filters,
-  });
-  const finalPool = [fallbackPool.byTime, fallbackPool.byPartySize, fallbackPool.byExclusion, fallbackPool.byCategory, menus]
-    .find((pool) => pool.length > 0);
-
-  if (!finalPool || finalPool.length === 0) {
-    throw new Error('No menus available');
-  }
-
-  return chooseRandomMenu(finalPool, random);
+  return null;
 }
 
 export { getIntensityBand };
